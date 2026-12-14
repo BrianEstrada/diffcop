@@ -1,4 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>BrianEstrada/.github"]
+  "extends": ["github>BrianEstrada/.github"],
+  "packageRules": [
+    {
+      "description": "These pin each other's exact versions, so updating one alone fails typecheck.",
+      "groupName": "AI SDK",
+      "matchPackageNames": ["ai", "@ai-sdk/**"]
+    }
+  ]
 }
