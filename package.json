@@ -41,28 +41,28 @@
   },
   "dependencies": {
     "@ai-sdk/harness": "1.0.208",
-    "@ai-sdk/harness-claude-code": "1.0.177",
-    "@ai-sdk/provider-utils": "5.0.74",
+    "@ai-sdk/harness-claude-code": "1.0.212",
+    "@ai-sdk/provider-utils": "5.0.91",
     "@octokit/core": "7.0.8",
     "@octokit/plugin-paginate-rest": "16.0.0",
     "@octokit/plugin-retry": "8.1.1",
     "@octokit/request-error": "7.1.2",
-    "ai": "7.0.162",
+    "ai": "7.1.4",
     "ai-sdk-sandbox-local": "0.1.2",
     "citty": "0.2.2",
-    "ws": "8.22.2",
+    "ws": "8.23.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
     "@commitlint/config-conventional": "21.2.4",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.4.5",
     "git-cliff": "2.14.2",
     "lefthook": "2.2.2",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.93.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "oxlint-plugin-deslopify": "0.5.0",
-    "oxlint-tsgolint": "7.0.2006",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"
   }
 }
