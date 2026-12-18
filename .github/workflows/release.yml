@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   release:
-    uses: BrianEstrada/.github/.github/workflows/bun-npm-release.yml@6c34504c5f6494234674f840e629991d300be53f # main
+    uses: BrianEstrada/.github/.github/workflows/bun-npm-release.yml@c1e169cb2cd0b24263e4ca9b9b71d652016c3c1b # main
     with:
       version: ${{ inputs.version }}
       publish-only: ${{ inputs.publish-only }}
