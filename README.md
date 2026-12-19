@@ -121,8 +121,7 @@ jobs:
 | `full`                    | `false`                                                              | On a re-review, open all of it to minor findings.     |
 | `debug`                   | `false`                                                              | Also log the reviewer's tool calls and thinking time. |
 
-The action installs Bun, Node and pnpm on the runner, so later steps in the same job see those
-versions.
+The action installs Bun on the runner. Later steps in the same job use that version.
 
 Install your dependencies before the action, as the commented step does with `npm ci`, so the
 reviewer can check how your code uses a library instead of guessing. Use your own package manager's

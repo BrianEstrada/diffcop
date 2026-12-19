@@ -1,8 +1,8 @@
 import { HarnessAgent } from "@ai-sdk/harness/agent";
 import { createClaudeCode } from "@ai-sdk/harness-claude-code";
-import type { ModelMessage, Tool } from "ai";
-import { createLocalSandbox } from "ai-sdk-sandbox-local";
-import { z } from "zod";
+import type { LanguageModelUsage, ModelMessage, Tool } from "ai";
+import { stepCountIs } from "ai";
+import { localSandbox } from "@/agent/claude-code/local-sandbox";
 import { ExplorationLog, explorationCall } from "@/agent/explored";
 import type {
   AgentResult,
@@ -23,33 +23,9 @@ export interface ClaudeCodeReviewerAgentOptions {
   effort?: Effort;
 }
 
-function leaseLocalPort() {
-  const listener = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: { data: function () {} },
-  });
-  const { port } = listener;
-  listener.stop(true);
-  return port;
-}
-
-// Claude Code reports its cost estimate only on the turn's `finish` part, which
-// the harness sends with `providerMetadata` though the AI SDK type leaves it
-// out. The non-deprecated `finalStep.providerMetadata` never has it.
-export const finishCost = z
-  .object({
-    providerMetadata: z.object({
-      "claude-code": z.object({ costUsd: z.number() }),
-    }),
-  })
-  .transform((part) => {
-    return part.providerMetadata["claude-code"].costUsd;
-  });
-
 // Read-only by design: never add write or shell tools here. Under
 // "allow-reads" anything else waits for an approval, which diffcop denies.
-export const REVIEWER_TOOLS = ["read", "glob", "grep"] as const;
+export const REVIEWER_TOOLS = ["Read", "Glob", "Grep"] as const;
 
 // Claude Code asks before a read outside the repository, such as a library's
 // sources in ~/.gradle, or a Glob with braces. diffcop denies it and the model
@@ -67,34 +43,11 @@ export function approvalRequestError(toolName: string) {
 
 interface ApprovalRequest {
   approvalId: string;
-  toolCallId: string;
   toolName: string;
-  input: unknown;
 }
 
-// A paused turn resumes only from a history holding each request and its tool
-// call, which the harness doesn't keep for the host, so they're sent back.
 export function denials(requests: ApprovalRequest[]): ModelMessage[] {
   return [
-    {
-      role: "assistant",
-      content: requests.flatMap((request) => {
-        return [
-          {
-            type: "tool-call" as const,
-            toolCallId: request.toolCallId,
-            toolName: request.toolName,
-            input: request.input,
-            providerExecuted: true,
-          },
-          {
-            type: "tool-approval-request" as const,
-            approvalId: request.approvalId,
-            toolCallId: request.toolCallId,
-          },
-        ];
-      }),
-    },
     {
       role: "tool",
       content: requests.map(({ approvalId }) => {
@@ -130,11 +83,33 @@ export const SUBMIT_INSTRUCTION = `When you're done, call ${SUBMIT_TOOL} once wi
 
 export const SUBMIT_REMINDER = `You ended without calling ${SUBMIT_TOOL}. Call it now with your answer.`;
 
+export function claudeAuth(env: Record<string, string | undefined>) {
+  if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) {
+    return {
+      mode: "direct" as const,
+      env: {
+        ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+        ANTHROPIC_AUTH_TOKEN: env.ANTHROPIC_AUTH_TOKEN,
+        ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
+      },
+    };
+  }
+  if (env.CLAUDE_CODE_OAUTH_TOKEN) {
+    return {
+      mode: "login" as const,
+      env: {
+        CLAUDE_CODE_OAUTH_JSON: JSON.stringify({
+          accessToken: env.CLAUDE_CODE_OAUTH_TOKEN,
+        }),
+      },
+    };
+  }
+  return { readHostUserCredentials: true };
+}
+
 export class ClaudeCodeReviewerAgent implements ReviewerAgent {
   readonly #options: ClaudeCodeReviewerAgentOptions;
-  // On a fresh machine each session installs the harness's bridge in
-  // ~/.ai-sdk-harness and writes ~/.claude/skills' manifest, and neither is safe
-  // in parallel. Both are done once a run has a chunk back from Claude Code.
+  // The first session installs the Claude binary in a shared directory.
   readonly #setup = new FirstAlone();
 
   constructor(options: ClaudeCodeReviewerAgentOptions = {}) {
@@ -158,24 +133,17 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
     onChunk: () => void,
   ): Promise<AgentResult<T>> {
     const startedAt = performance.now();
-    const port = leaseLocalPort();
+    await using sandboxSession = localSandbox(cwd);
     let submitted: { answer: T } | undefined;
+    const { maxTurns } = this.#options;
     const agent = new HarnessAgent({
-      harness: createClaudeCode({
-        maxTurns: this.#options.maxTurns,
-        effort: this.#options.effort,
-        // The local sandbox predates `getPortEndpoint`, so pass the bridge port
-        // and endpoint explicitly.
-        port: port,
-        portEndpoint: { url: `ws://127.0.0.1:${port}` },
-        // Tool search would otherwise hide the tool until the model looks it up.
-        toolHints: {
-          [SUBMIT_TOOL]: {
-            readOnly: true,
-            alwaysLoad: true,
-          },
-        },
-      }),
+      harness: createClaudeCode(),
+      getSandboxSession: async () => {
+        return sandboxSession;
+      },
+      auth: claudeAuth(process.env),
+      reasoning: this.#options.effort,
+      stopWhen: maxTurns === undefined ? undefined : stepCountIs(maxTurns),
       model: this.#options.model,
       instructions: `${prompt.instructions}\n\n${SUBMIT_INSTRUCTION}`,
       permissionMode: "allow-reads",
@@ -195,9 +163,6 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
       sandboxConfig: { workDir: "." },
     });
 
-    const sandboxSession = await createLocalSandbox({
-      cwd: cwd,
-    }).createSession();
     const session = await agent.createSession({
       sandboxSession: sandboxSession,
       abortSignal: abortSignal,
@@ -211,11 +176,11 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
         abortSignal: abortSignal,
         messages: messages,
       });
-      const requests: ApprovalRequest[] = [];
+      const pending = new Map<string, ApprovalRequest>();
 
       // Text replies are narration, so only progress is reported.
+      let totalUsage: LanguageModelUsage | undefined;
       let thinkingSince: number | undefined;
-      let costUsd: number | undefined;
       for await (const part of result.stream) {
         switch (part.type) {
           case "tool-call": {
@@ -223,11 +188,15 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
               break;
             }
             toolCalls++;
-            const call = explorationCall.safeParse(part);
+            const toolName = part.toolName.toLowerCase();
+            const call = explorationCall.safeParse({
+              toolName: toolName,
+              input: part.input,
+            });
             if (call.success) {
               exploration.record(call.data);
             }
-            reporter.toolCall(part.toolName, JSON.stringify(part.input));
+            reporter.toolCall(toolName, JSON.stringify(part.input));
             break;
           }
           case "reasoning-start":
@@ -240,15 +209,17 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
             }
             break;
           case "tool-approval-request":
-            requests.push({
+            pending.set(part.approvalId, {
               approvalId: part.approvalId,
-              toolCallId: part.toolCall.toolCallId,
               toolName: part.toolCall.toolName,
-              input: part.toolCall.input,
             });
             break;
+          // V2 reports automatic decisions as request/response pairs.
+          case "tool-approval-response":
+            pending.delete(part.approvalId);
+            break;
           case "finish":
-            costUsd = finishCost.safeParse(part).data;
+            totalUsage = part.totalUsage;
             break;
           case "error":
             throw part.error;
@@ -258,16 +229,10 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
           onChunk();
         }
       }
-      const usage = await result.usage;
-      // A turn paused for an approval sends no cost; counting it as unknown
-      // would hide the whole run's cost.
-      if (requests.length > 0) {
-        costUsd ??= 0;
-      }
+      const usage = totalUsage ?? (await result.usage);
       return {
         usage: usage,
-        costUsd: costUsd,
-        requests: requests,
+        requests: [...pending.values()],
       };
     }
 
@@ -288,42 +253,37 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
       return done;
     }
 
-    try {
-      const turns = await deniedUntilDone(prompt.content);
-      if (submitted === undefined) {
-        turns.push(...(await deniedUntilDone([SUBMIT_REMINDER])));
-      }
-      if (submitted === undefined) {
-        throw new Error(
-          `The reviewer ended twice without calling ${SUBMIT_TOOL}.`,
-        );
-      }
-
-      const stats = turns
-        .map(({ usage, costUsd }): RunStats => {
-          return {
-            durationMs: 0,
-            toolCalls: 0,
-            inputTokens: usage.inputTokens,
-            cacheReadTokens: usage.inputTokenDetails.cacheReadTokens,
-            outputTokens: usage.outputTokens,
-            costUsd: costUsd,
-          };
-        })
-        .reduce(sumStats);
-      return {
-        // Model output, so checked here too rather than trusting the tool's check.
-        output: output.parse(submitted.answer),
-        stats: {
-          ...stats,
-          durationMs: performance.now() - startedAt,
-          toolCalls: toolCalls,
-        },
-        explored: exploration.explored(),
-      };
-    } finally {
-      await session.destroy();
-      await sandboxSession.destroy();
+    const turns = await deniedUntilDone(prompt.content);
+    if (submitted === undefined) {
+      turns.push(...(await deniedUntilDone([SUBMIT_REMINDER])));
     }
+    if (submitted === undefined) {
+      throw new Error(
+        `The reviewer ended twice without calling ${SUBMIT_TOOL}.`,
+      );
+    }
+
+    const stats = turns
+      .map(({ usage }): RunStats => {
+        return {
+          durationMs: 0,
+          toolCalls: 0,
+          inputTokens: usage.inputTokens,
+          cacheReadTokens: usage.inputTokenDetails.cacheReadTokens,
+          outputTokens: usage.outputTokens,
+        };
+      })
+      .reduce(sumStats);
+    return {
+      // Model output, so checked here too rather than trusting the tool's check.
+      output: output.parse(submitted.answer),
+      stats: {
+        ...stats,
+        costUsd: sandboxSession.costUsd,
+        durationMs: performance.now() - startedAt,
+        toolCalls: toolCalls,
+      },
+      explored: exploration.explored(),
+    };
   }
 }

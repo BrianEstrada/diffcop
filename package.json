@@ -40,15 +40,14 @@
     "release-notes": "git-cliff --unreleased --strip all"
   },
   "dependencies": {
-    "@ai-sdk/harness": "2.0.0",
-    "@ai-sdk/harness-claude-code": "2.0.0",
-    "@ai-sdk/provider-utils": "5.0.94",
+    "@ai-sdk/harness": "2.0.8",
+    "@ai-sdk/harness-claude-code": "2.0.8",
+    "@ai-sdk/provider-utils": "5.0.96",
     "@octokit/core": "7.0.8",
     "@octokit/plugin-paginate-rest": "16.0.0",
     "@octokit/plugin-retry": "8.1.1",
     "@octokit/request-error": "7.1.2",
-    "ai": "7.1.8",
-    "ai-sdk-sandbox-local": "0.1.2",
+    "ai": "7.1.15",
     "citty": "0.2.2",
     "ws": "8.23.3",
     "zod": "4.6.7"

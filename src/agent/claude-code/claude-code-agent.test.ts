@@ -3,8 +3,8 @@ import { z } from "zod";
 import {
   approvalRequestError,
   ClaudeCodeReviewerAgent,
+  claudeAuth,
   DENIAL_REASON,
-  finishCost,
   MAX_DENIED_TURNS,
   REVIEWER_TOOLS,
   SUBMIT_REMINDER,
@@ -17,6 +17,7 @@ interface Answer {
 }
 
 interface FakeSettings {
+  permissionMode: string;
   instructions: string;
   activeTools: string[];
   tools: Record<
@@ -32,6 +33,7 @@ interface Asks {
 
 // What each turn submits; undefined ends the turn without submitting.
 let turns: (Answer | Asks | undefined)[] = [];
+let automatic = false;
 let sent: unknown[] = [];
 let instructions: string[] = [];
 // "session", "turn" and "chunk" (a turn's first part after `start`) as each happens.
@@ -47,6 +49,13 @@ await mock.module("@ai-sdk/harness/agent", () => {
 
       constructor(settings: FakeSettings) {
         this.#settings = settings;
+        expect(settings.permissionMode).toBe("allow-reads");
+        expect(settings.activeTools).toEqual([
+          "Read",
+          "Glob",
+          "Grep",
+          SUBMIT_TOOL,
+        ]);
         instructions.push(settings.instructions);
       }
 
@@ -55,9 +64,9 @@ await mock.module("@ai-sdk/harness/agent", () => {
         await Bun.sleep(1);
         if (sessionFailures > 0) {
           sessionFailures--;
-          throw new Error("pnpm install failed");
+          throw new Error("bun install failed");
         }
-        return { destroy: async () => {} };
+        return {};
       }
 
       async stream({ messages }: { messages: unknown[] }) {
@@ -65,6 +74,30 @@ await mock.module("@ai-sdk/harness/agent", () => {
         order.push("turn");
         const answer = turns.shift();
         const parts: unknown[] = [];
+        if (automatic) {
+          const call = {
+            toolName: "Read",
+            toolCallId: "read-1",
+            input: { file_path: "/repo/file.ts" },
+          };
+          parts.push(
+            {
+              type: "tool-call",
+              ...call,
+            },
+            {
+              type: "tool-approval-request",
+              approvalId: "read",
+              toolCall: call,
+            },
+            {
+              type: "tool-approval-response",
+              approvalId: "read",
+              approved: true,
+              toolCall: call,
+            },
+          );
+        }
         if (answer !== undefined && "asks" in answer) {
           parts.push({
             type: "tool-approval-request",
@@ -100,7 +133,6 @@ await mock.module("@ai-sdk/harness/agent", () => {
         }
         parts.push({
           type: "finish",
-          providerMetadata: { "claude-code": { costUsd: 0.1 } },
         });
         return {
           stream: (async function* () {
@@ -120,56 +152,45 @@ await mock.module("@ai-sdk/harness/agent", () => {
   };
 });
 
-await mock.module("ai-sdk-sandbox-local", () => {
-  return {
-    createLocalSandbox: () => {
-      return {
-        createSession: async () => {
-          return { destroy: async () => {} };
-        },
-      };
-    },
-  };
-});
-
 describe("REVIEWER_TOOLS", () => {
   test("only grants read-only tools", () => {
-    expect([...REVIEWER_TOOLS]).toEqual(["read", "glob", "grep"]);
+    expect([...REVIEWER_TOOLS]).toEqual(["Read", "Glob", "Grep"]);
   });
 });
 
 describe("approvalRequestError", () => {
   test("names the denied tool and the allowed ones", () => {
     expect(approvalRequestError("glob").message).toBe(
-      "The reviewer kept asking to use glob outside what diffcop allows, after 5 denials. Only read, glob, grep inside the repository are allowed.",
+      "The reviewer kept asking to use glob outside what diffcop allows, after 5 denials. Only Read, Glob, Grep inside the repository are allowed.",
     );
   });
 });
 
-describe("finishCost", () => {
-  test("reads Claude Code's cost estimate from the finish part", () => {
-    expect(
-      finishCost.safeParse({
-        type: "finish",
-        providerMetadata: { "claude-code": { costUsd: 0.42 } },
-      }).data,
-    ).toBe(0.42);
+describe("claudeAuth", () => {
+  test("uses the host login when no explicit credential is configured", () => {
+    expect(claudeAuth({})).toEqual({ readHostUserCredentials: true });
   });
-
-  test("is undefined when the finish part has no usable cost", () => {
-    expect(finishCost.safeParse({ type: "finish" }).data).toBeUndefined();
+  test("converts setup tokens into the v2 login format", () => {
+    expect(claudeAuth({ CLAUDE_CODE_OAUTH_TOKEN: "setup" })).toEqual({
+      mode: "login",
+      env: { CLAUDE_CODE_OAUTH_JSON: JSON.stringify({ accessToken: "setup" }) },
+    });
+  });
+  test("prefers API keys without exposing unrelated environment variables", () => {
     expect(
-      finishCost.safeParse({
-        type: "finish",
-        providerMetadata: { "claude-code": {} },
-      }).data,
-    ).toBeUndefined();
-    expect(
-      finishCost.safeParse({
-        type: "finish",
-        providerMetadata: { "claude-code": { costUsd: "0.42" } },
-      }).data,
-    ).toBeUndefined();
+      claudeAuth({
+        ANTHROPIC_API_KEY: "key",
+        CLAUDE_CODE_OAUTH_TOKEN: "setup",
+        GITHUB_TOKEN: "secret",
+      }),
+    ).toEqual({
+      mode: "direct",
+      env: {
+        ANTHROPIC_API_KEY: "key",
+        ANTHROPIC_AUTH_TOKEN: undefined,
+        ANTHROPIC_BASE_URL: undefined,
+      },
+    });
   });
 });
 
@@ -197,6 +218,7 @@ function review(agent = new ClaudeCodeReviewerAgent()) {
 
 describe("ClaudeCodeReviewerAgent", () => {
   beforeEach(() => {
+    automatic = false;
     turns = [];
     sent = [];
     instructions = [];
@@ -204,12 +226,20 @@ describe("ClaudeCodeReviewerAgent", () => {
     sessionFailures = 0;
   });
 
+  test("records an automatically approved read without sending another response", async () => {
+    automatic = true;
+    turns = [{ ok: true }];
+    const result = await review();
+    expect(sent).toHaveLength(1);
+    expect(result.explored.filesRead).toEqual(["file.ts"]);
+    expect(result.stats.toolCalls).toBe(1);
+  });
+
   test("returns what the reviewer submits", async () => {
     turns = [{ ok: true }];
     const result = await review();
     expect(result.output).toEqual({ ok: true });
     expect(result.stats.toolCalls).toBe(0);
-    expect(result.stats.costUsd).toBe(0.1);
     expect(sent).toHaveLength(1);
     expect(instructions[0]).toContain(SUBMIT_TOOL);
   });
@@ -223,7 +253,6 @@ describe("ClaudeCodeReviewerAgent", () => {
       inputTokens: 20,
       cacheReadTokens: 4,
       outputTokens: 10,
-      costUsd: 0.2,
     });
   });
 
@@ -232,23 +261,6 @@ describe("ClaudeCodeReviewerAgent", () => {
     const result = await review();
     expect(result.output).toEqual({ ok: true });
     expect(sent[1]).toEqual([
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "tool-call",
-            toolCallId: "call-1",
-            toolName: "glob",
-            input: { path: "/elsewhere" },
-            providerExecuted: true,
-          },
-          {
-            type: "tool-approval-request",
-            approvalId: "approval-1",
-            toolCallId: "call-1",
-          },
-        ],
-      },
       {
         role: "tool",
         content: [
@@ -261,8 +273,6 @@ describe("ClaudeCodeReviewerAgent", () => {
         ],
       },
     ]);
-    // The paused turn sends no cost, so only the finished one counts.
-    expect(result.stats.costUsd).toBe(0.1);
   });
 
   test("starts one session alone until its first chunk, then the rest at once", async () => {
