@@ -40,8 +40,8 @@
     "release-notes": "git-cliff --unreleased --strip all"
   },
   "dependencies": {
-    "@ai-sdk/harness": "1.0.211",
-    "@ai-sdk/harness-claude-code": "1.0.215",
+    "@ai-sdk/harness": "2.0.0",
+    "@ai-sdk/harness-claude-code": "2.0.0",
     "@ai-sdk/provider-utils": "5.0.94",
     "@octokit/core": "7.0.8",
     "@octokit/plugin-paginate-rest": "16.0.0",
