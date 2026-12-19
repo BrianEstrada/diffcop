@@ -1,7 +1,6 @@
 import { HarnessAgent } from "@ai-sdk/harness/agent";
 import { createClaudeCode } from "@ai-sdk/harness-claude-code";
-import { tool } from "ai";
-import type { ModelMessage } from "ai";
+import type { ModelMessage, Tool } from "ai";
 import { createLocalSandbox } from "ai-sdk-sandbox-local";
 import { z } from "zod";
 import { ExplorationLog, explorationCall } from "@/agent/explored";
@@ -182,7 +181,7 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
       permissionMode: "allow-reads",
       activeTools: [...REVIEWER_TOOLS, SUBMIT_TOOL],
       tools: {
-        [SUBMIT_TOOL]: tool({
+        [SUBMIT_TOOL]: {
           description:
             "Submit your final answer. Call it once, as your last step.",
           inputSchema: output,
@@ -190,7 +189,7 @@ export class ClaudeCodeReviewerAgent implements ReviewerAgent {
             submitted = { answer: answer };
             return "Submitted. End your turn.";
           },
-        }),
+        } satisfies Tool<T, string>,
       },
       // Root the session at `cwd` itself, not a per-session subdirectory.
       sandboxConfig: { workDir: "." },

@@ -19,7 +19,10 @@ interface Answer {
 interface FakeSettings {
   instructions: string;
   activeTools: string[];
-  tools: Record<string, { execute: (input: Answer) => string }>;
+  tools: Record<
+    string,
+    { inputSchema: z.ZodType<Answer>; execute: (input: Answer) => string }
+  >;
 }
 
 // An approval request a turn pauses on, instead of finishing.
@@ -92,7 +95,8 @@ await mock.module("@ai-sdk/harness/agent", () => {
             toolName: SUBMIT_TOOL,
             input: answer,
           });
-          this.#settings.tools[SUBMIT_TOOL]?.execute(answer);
+          const submit = this.#settings.tools[SUBMIT_TOOL];
+          submit?.execute(submit.inputSchema.parse(answer));
         }
         parts.push({
           type: "finish",
